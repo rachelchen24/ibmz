@@ -15,6 +15,39 @@ os.environ.setdefault("RR_GRANITE", "off")
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+
+def _provide_libgomp():
+    """LightGBM's Linux build needs the system OpenMP library libgomp.so.1, which Vercel's Python runtime doesn't have,
+    so loading the model crashed every request (FUNCTION_INVOCATION_FAILED, Dec 2026). scikit-learn's wheel ships its
+    own copy under a renamed file (scikit_learn.libs/libgomp-<hash>.so.1.0.0). Load a copy whose library name
+    (DT_SONAME) is rewritten to libgomp.so.1, so the dynamic linker hands it to LightGBM. Same byte length (padded with
+    NULs), so nothing in the file moves. Does nothing off Linux or when the system already has libgomp."""
+    if not sys.platform.startswith("linux"):
+        return
+    import ctypes
+    import glob
+    import importlib.util
+    try:
+        ctypes.CDLL("libgomp.so.1", mode=ctypes.RTLD_GLOBAL)
+        return
+    except OSError:
+        pass
+    spec = importlib.util.find_spec("sklearn")
+    if not spec or not spec.origin:
+        return
+    found = glob.glob(str(Path(spec.origin).parents[1] / "scikit_learn.libs" / "libgomp-*.so*"))
+    if not found:
+        return
+    src = Path(found[0])
+    data = src.read_bytes().replace(src.name.encode(), b"libgomp.so.1".ljust(len(src.name), b"\0"))
+    out = Path("/tmp/realrole-lib/libgomp.so.1")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+    ctypes.CDLL(str(out), mode=ctypes.RTLD_GLOBAL)
+
+
+_provide_libgomp()
+
 from api.main import Handler as ApiHandler, Scorer  # noqa: E402
 from lookup.app import resolve  # noqa: E402
 
